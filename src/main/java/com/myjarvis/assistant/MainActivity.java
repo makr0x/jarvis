@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
     private boolean speaking = false;   // Джарвис говорит
     private boolean resumed = false;    // приложение на экране
     private boolean manual = false;     // запуск нажатием на сферу (слово Джарвис не нужно)
+    private int clientErrorRetries = 0;
     private Runnable afterSpeech;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -391,6 +392,7 @@ public class MainActivity extends Activity {
     private final RecognitionListener listener = new RecognitionListener() {
         @Override
         public void onReadyForSpeech(Bundle params) {
+            clientErrorRetries = 0;
             setStatus("Микрофон готов. Говорите...");
         }
 
@@ -428,11 +430,21 @@ public class MainActivity extends Activity {
             if (speaking) return;
             if (error == SpeechRecognizer.ERROR_CLIENT) {
                 orb.setState(0);
-                setStatus("Сбой службы распознавания (ERROR_CLIENT). Проверьте приложение Google и службу голосового ввода.");
-                if (continuous && resumed) {
+                // Recreate the recognizer: ERROR_CLIENT may leave its service connection unusable.
+                if (recognizer != null) {
+                    try { recognizer.destroy(); } catch (Exception ignored) { }
+                    recognizer = null;
+                }
+                if (clientErrorRetries < 2 && resumed && (continuous || manual)) {
+                    clientErrorRetries++;
+                    setStatus("Перезапускаю службу распознавания (" + clientErrorRetries + "/2)...");
                     ui.postDelayed(() -> {
-                        if (continuous && resumed && !speaking && !active) startListening(false);
-                    }, 2000);
+                        if (resumed && !speaking && !active && (continuous || manual)) {
+                            startListening(manual && !continuous);
+                        }
+                    }, 1500);
+                } else {
+                    setStatus("Служба распознавания завершилась с ошибкой. Перезапустите Jarvis.");
                 }
                 return;
             }
