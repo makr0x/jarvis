@@ -344,21 +344,31 @@ public class MainActivity extends Activity {
             Set<Voice> voices = tts.getVoices();
             if (voices == null) return;
             Voice best = null;
+            int bestScore = Integer.MIN_VALUE;
             for (Voice v : voices) {
                 if (!"ru".equals(v.getLocale().getLanguage())) continue;
                 String name = v.getName().toLowerCase(Locale.ROOT);
-                // Не выбираем явно женский вариант; rud — распространённый код мужского русского голоса.
                 if (name.contains("female") || name.contains("-ruf-")) continue;
-                if (best == null
-                        || (best.isNetworkConnectionRequired() && !v.isNetworkConnectionRequired())
-                        || (v.getQuality() > best.getQuality()
-                            && v.isNetworkConnectionRequired() == best.isNetworkConnectionRequired())) {
+                // Prefer Google TTS's commonly used masculine Russian voice ID (rud).
+                // If the device has no explicitly masculine Russian voice, do not pretend
+                // that lowering pitch can convert a female voice into a male one.
+                boolean explicitMale = name.contains("-rud-") || name.contains("male");
+                if (!explicitMale) continue;
+                int score = (name.contains("-rud-") ? 100 : 50)
+                        + (v.isNetworkConnectionRequired() ? 0 : 20)
+                        + v.getQuality();
+                if (score > bestScore) {
                     best = v;
+                    bestScore = score;
                 }
             }
             if (best != null) {
                 tts.setVoice(best);
                 tts.setLanguage(best.getLocale());
+                tts.setPitch(0.88f);
+                tts.setSpeechRate(0.88f);
+            } else {
+                setStatus("Мужской русский голос не установлен. Выберите его в настройках синтеза речи Android.");
             }
         } catch (Exception ignored) {
         }
@@ -639,7 +649,8 @@ public class MainActivity extends Activity {
         if (c.contains("закр") && (c.contains("прилож") || c.contains("себя") || c.contains("джарвис"))) {
             return 1;
         }
-        if (c.contains("нейро")) {
+        if (c.contains("нейро") || c.contains("объектив") || c.contains("google lens")
+                || c.equals("lens") || c.contains("гугл линз")) {
             return open ? 2 : 0;
         }
         if (open && (c.contains("впн") || c.contains("vpn") || c.contains("в п н")
@@ -669,12 +680,21 @@ public class MainActivity extends Activity {
         }
 
         String t = norm(stripWake(norm(first)));
-        if (t.contains("привет") || t.contains("здравствуй") || t.contains("доброе утро")) {
-            say("Здравствуйте. Рад вас слышать. Все системы работают штатно.", null);
-        } else if (t.contains("как дела") || t.contains("как ты")) {
+        if (t.contains("привет") || t.contains("здравствуй") || t.contains("доброе утро")
+                || t.contains("добрый день") || t.contains("добрый вечер")) {
+            say("Здравствуйте. Рад вас слышать. Все системы работают штатно. Чем могу помочь?", null);
+        } else if (t.contains("как дела") || t.contains("как ты") || t.contains("как поживаешь")) {
             say("Благодарю за вопрос. Все системы в норме. Готов к выполнению ваших команд.", null);
+        } else if (t.contains("что нового") || t.contains("как обстановка")) {
+            say("Ничего чрезвычайного. Системы функционируют штатно. Ожидаю ваших указаний.", null);
+        } else if (t.contains("кто ты") || t.contains("что ты такое")) {
+            say("Я Джарвис, ваш голосовой помощник. Могу запускать приложения и выполнять доступные команды.", null);
+        } else if (t.contains("что умеешь") || t.contains("твои функции")) {
+            say("Я умею распознавать ваши команды, открывать приложения и отвечать на простые вопросы.", null);
         } else if (t.contains("спасибо")) {
             say("Всегда к вашим услугам.", null);
+        } else if (t.contains("пока") || t.contains("до свидания")) {
+            say("До связи. Буду готов, когда понадоблюсь.", null);
         } else if (manual || hasWake(norm(first))) {
             say("Не понял команду. Повторите, пожалуйста.", null);
         } else {
@@ -705,35 +725,56 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Запускает главное приложение Google. Это надёжнее неподтверждённых Lens-схем. */
+    /** Сначала пробует открыть отдельную активность Google Lens, затем Lens-ссылку,
+     * и только после этого — главное приложение Google как безопасный запасной вариант. */
     private void openNeuralNow() {
         final String googlePackage = "com.google.android.googlequicksearchbox";
-        PackageManager pm = getPackageManager();
+        try {
+            // На некоторых Android-устройствах Lens установлен отдельным пакетом.
+            Intent lens = new Intent(Intent.ACTION_MAIN);
+            lens.addCategory(Intent.CATEGORY_LAUNCHER);
+            lens.setClassName("com.google.ar.lens",
+                    "com.google.vr.apps.ornament.app.lens.LensLauncherActivity");
+            lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(lens);
+            return;
+        } catch (Exception ignored) {
+            // Lens may be integrated into the Google app instead of being standalone.
+        }
 
         try {
-            // Сначала открываем само приложение Google через его LAUNCHER activity.
+            Intent lensLink = new Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens"));
+            lensLink.setPackage(googlePackage);
+            lensLink.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (lensLink.resolveActivity(getPackageManager()) != null) {
+                startActivity(lensLink);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
             Intent google = new Intent(Intent.ACTION_MAIN);
             google.addCategory(Intent.CATEGORY_LAUNCHER);
             google.setPackage(googlePackage);
             google.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-
-            List<ResolveInfo> matches = pm.queryIntentActivities(google, 0);
+            List<ResolveInfo> matches = getPackageManager().queryIntentActivities(google, 0);
             if (matches != null && !matches.isEmpty()) {
                 google.setClassName(googlePackage, matches.get(0).activityInfo.name);
                 startActivity(google);
+                say("Отдельный запуск Объектива недоступен на этом устройстве. Открыл Google. Нажмите значок Объектива.", null);
                 return;
             }
-
-            // Дополнительный стандартный способ получить стартовую Activity пакета.
-            Intent launch = pm.getLaunchIntentForPackage(googlePackage);
+            Intent launch = getPackageManager().getLaunchIntentForPackage(googlePackage);
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(launch);
+                say("Открыл Google. Если Объектив не запустился автоматически, нажмите его значок.", null);
                 return;
             }
-            say("Приложение Google не найдено. Проверьте, что оно установлено.", null);
+            say("Не нашёл приложение Google или Объектив. Проверьте, что Google установлен.", null);
         } catch (Exception e) {
-            say("Android не разрешил запустить Google. Проверьте разрешения приложения и повторите.", null);
+            say("Не удалось открыть Google Объектив. Проверьте, что приложение Google обновлено.", null);
         }
     }
 
