@@ -354,11 +354,13 @@ public class MainActivity extends Activity {
             for (Voice v : voices) {
                 if (!"ru".equals(v.getLocale().getLanguage())) continue;
                 String name = v.getName().toLowerCase(Locale.ROOT);
-                if (name.contains("female") || name.contains("-ruf-")) continue;
-                // Prefer Google TTS's commonly used masculine Russian voice ID (rud).
-                // If the device has no explicitly masculine Russian voice, do not pretend
-                // that lowering pitch can convert a female voice into a male one.
-                boolean explicitMale = name.contains("-rud-") || name.contains("male");
+                if (name.contains("female") || name.contains("ruf")
+                        || name.contains("standard-a") || name.contains("standard-c")
+                        || name.contains("standard-e") || name.contains("wavenet-a")
+                        || name.contains("wavenet-c") || name.contains("wavenet-e")) continue;
+                // Google Android TTS Russian male voices commonly contain "rud".
+                boolean explicitMale = name.contains("rud") || name.contains("male")
+                        || name.contains("standard-d") || name.contains("wavenet-d");
                 if (!explicitMale) continue;
                 int score = (name.contains("rud") ? 100 : 50)
                         + (v.isNetworkConnectionRequired() ? 0 : 20)
