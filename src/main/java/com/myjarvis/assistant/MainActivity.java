@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
     private boolean manual = false;     // запуск нажатием на сферу (слово Джарвис не нужно)
     private int clientErrorRetries = 0;
     private boolean starting = false;
-    private boolean useShortRussianLocale = false;
+    private int languageFallbackStage = 0; // 0=ru-RU, 1=ru, 2=язык по умолчанию службы
     private Runnable afterSpeech;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -370,8 +370,17 @@ public class MainActivity extends Activity {
         }
         recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, useShortRussianLocale ? "ru" : "ru-RU");
-        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, useShortRussianLocale ? "ru" : "ru-RU");
+        if (languageFallbackStage == 0) {
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU");
+        } else if (languageFallbackStage == 1) {
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru");
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru");
+        } else {
+            // Let the Google recognition service choose its installed/default locale,
+            // while still expressing Russian as the preferred language.
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU");
+        }
         recIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
         recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
@@ -497,18 +506,22 @@ public class MainActivity extends Activity {
                 }
                 return;
             }
-            if (error == 12) { // ERROR_LANGUAGE_NOT_SUPPORTED on newer Android versions
+            if (error == 12 || error == 13) {
+                // 12 = LANGUAGE_NOT_SUPPORTED, 13 = LANGUAGE_UNAVAILABLE.
+                // Try ru-RU, then ru, then let the recognition provider choose
+                // its installed locale instead of retrying the same unavailable tag.
                 orb.setState(0);
-                if (!useShortRussianLocale && resumed && (continuous || manual)) {
-                    useShortRussianLocale = true;
+                if (languageFallbackStage < 2 && resumed && (continuous || manual)) {
+                    languageFallbackStage++;
                     recreateRecognizer();
                     recIntent = null;
-                    setStatus("Пробую альтернативный код русского языка...");
+                    String fallback = languageFallbackStage == 1 ? "ru" : "автоопределение службы";
+                    setStatus("Язык недоступен. Пробую вариант: " + fallback + "...");
                     ui.postDelayed(() -> {
                         if (resumed && !speaking && !active && (continuous || manual)) startListening(manual && !continuous);
                     }, 700);
                 } else {
-                    setStatus("Служба распознавания не поддерживает русский язык. Проверьте языки в Google и голосовом вводе.");
+                    setStatus("Google не предоставляет русский язык для распознавания. Проверьте языки голосового ввода в настройках Google.");
                 }
                 return;
             }
