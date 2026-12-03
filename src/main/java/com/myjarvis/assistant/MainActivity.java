@@ -391,10 +391,12 @@ public class MainActivity extends Activity {
     private final RecognitionListener listener = new RecognitionListener() {
         @Override
         public void onReadyForSpeech(Bundle params) {
+            setStatus("Микрофон готов. Говорите...");
         }
 
         @Override
         public void onBeginningOfSpeech() {
+            setStatus("Речь обнаружена, распознаю...");
         }
 
         @Override
@@ -424,10 +426,19 @@ public class MainActivity extends Activity {
         public void onError(int error) {
             active = false;
             if (speaking) return;
-            if (error == SpeechRecognizer.ERROR_CLIENT) return; // после cancel()
+            if (error == SpeechRecognizer.ERROR_CLIENT) {
+                orb.setState(0);
+                setStatus("Сбой службы распознавания (ERROR_CLIENT). Проверьте приложение Google и службу голосового ввода.");
+                if (continuous && resumed) {
+                    ui.postDelayed(() -> {
+                        if (continuous && resumed && !speaking && !active) startListening(false);
+                    }, 2000);
+                }
+                return;
+            }
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 orb.setState(0);
-                setStatus("Нет доступа к микрофону");
+                setStatus("Нет доступа к микрофону. Разрешите его в настройках Android.");
                 return;
             }
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
@@ -460,7 +471,12 @@ public class MainActivity extends Activity {
             active = false;
             ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             if (r == null || r.isEmpty()) {
-                afterListen();
+                if (manual && !continuous) {
+                    orb.setState(0);
+                    setStatus("Не удалось распознать речь. Проверьте язык и службу Google.");
+                } else {
+                    afterListen();
+                }
                 return;
             }
             handleSpeech(r);
