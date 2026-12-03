@@ -314,8 +314,8 @@ public class MainActivity extends Activity {
             setStatus("Установите русский голос: Настройки → Синтез речи");
         }
         pickRussianVoice();
-        tts.setPitch(0.92f);       // не искажаем форманты речи: меньше металлического/женского артефакта
-        tts.setSpeechRate(0.90f);  // ровная, спокойная подача
+        tts.setPitch(0.88f);       // спокойный низкий тембр в пределах выбранного голоса
+        tts.setSpeechRate(0.88f);  // ровная, спокойная подача
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String utteranceId) {
@@ -363,8 +363,10 @@ public class MainActivity extends Activity {
                 }
             }
             if (best != null) {
-                tts.setVoice(best);
+                // setLanguage() resets the selected voice to the engine default,
+                // so set the explicit voice only after choosing its locale.
                 tts.setLanguage(best.getLocale());
+                tts.setVoice(best);
                 tts.setPitch(0.88f);
                 tts.setSpeechRate(0.88f);
             } else {
@@ -708,7 +710,7 @@ public class MainActivity extends Activity {
                 say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
                 break;
             case 2:
-                say("Выполняю. Открываю приложение Google.", this::openNeuralNow);
+                say("Выполняю. Приступаю к работе. Открываю Google Объектив.", this::openNeuralNow);
                 // Если движок озвучки зависнет, не оставляем команду без действия.
                 ui.postDelayed(() -> {
                     if (speaking && afterSpeech != null) {
