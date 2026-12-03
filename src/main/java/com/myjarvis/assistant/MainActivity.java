@@ -313,9 +313,9 @@ public class MainActivity extends Activity {
         if (!ttsReady) {
             setStatus("Установите русский голос: Настройки → Синтез речи");
         }
-        pickMaleVoice();
-        tts.setPitch(0.78f);       // спокойный низкий тембр без чрезмерного искажения
-        tts.setSpeechRate(0.88f);  // размеренная подача в стиле киношного ИИ
+        pickRussianVoice();
+        tts.setPitch(0.92f);       // не искажаем форманты речи: меньше металлического/женского артефакта
+        tts.setSpeechRate(0.90f);  // ровная, спокойная подача
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String utteranceId) {
@@ -339,20 +339,27 @@ public class MainActivity extends Activity {
         }, 400);
     }
 
-    private void pickMaleVoice() {
+    private void pickRussianVoice() {
         try {
             Set<Voice> voices = tts.getVoices();
             if (voices == null) return;
             Voice best = null;
             for (Voice v : voices) {
                 if (!"ru".equals(v.getLocale().getLanguage())) continue;
-                String n = v.getName().toLowerCase(Locale.ROOT);
-                if (n.contains("female")) continue;
-                if (n.contains("male") || n.contains("-rud-") || n.contains("-ruf-")) {
-                    if (best == null || !v.isNetworkConnectionRequired()) best = v;
+                String name = v.getName().toLowerCase(Locale.ROOT);
+                // Не выбираем явно женский вариант; rud — распространённый код мужского русского голоса.
+                if (name.contains("female") || name.contains("-ruf-")) continue;
+                if (best == null
+                        || (best.isNetworkConnectionRequired() && !v.isNetworkConnectionRequired())
+                        || (v.getQuality() > best.getQuality()
+                            && v.isNetworkConnectionRequired() == best.isNetworkConnectionRequired())) {
+                    best = v;
                 }
             }
-            if (best != null) tts.setVoice(best);
+            if (best != null) {
+                tts.setVoice(best);
+                tts.setLanguage(best.getLocale());
+            }
         } catch (Exception ignored) {
         }
     }
@@ -677,7 +684,14 @@ public class MainActivity extends Activity {
                 say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
                 break;
             case 2:
-                say("Выполняю. Открываю Google Объектив.", this::openNeuralNow);
+                say("Выполняю. Открываю приложение Google.", this::openNeuralNow);
+                // Если движок озвучки зависнет, не оставляем команду без действия.
+                ui.postDelayed(() -> {
+                    if (speaking && afterSpeech != null) {
+                        if (tts != null) tts.stop();
+                        speechFinished();
+                    }
+                }, 2200);
                 break;
             case 3:
                 say("Выполняю. Запускаю VPN.", this::openVpn);
@@ -687,40 +701,36 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Пытается открыть именно режим Google Lens в приложении Google. */
+    /** Запускает главное приложение Google. Это надёжнее неподтверждённых Lens-схем. */
     private void openNeuralNow() {
-        String googlePackage = "com.google.android.googlequicksearchbox";
-        Uri[] lensLinks = {
-                Uri.parse("googleapp://lens"),
-                Uri.parse("google://lens"),
-                Uri.parse("https://lens.google.com/")
-        };
-        for (Uri uri : lensLinks) {
-            try {
-                Intent lens = new Intent(Intent.ACTION_VIEW, uri);
-                lens.setPackage(googlePackage);
-                lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                if (lens.resolveActivity(getPackageManager()) != null) {
-                    startActivity(lens);
-                    return;
-                }
-            } catch (ActivityNotFoundException ignored) {
-                // Проверяем следующий поддерживаемый адрес Google Lens.
-            }
-        }
+        final String googlePackage = "com.google.android.googlequicksearchbox";
+        PackageManager pm = getPackageManager();
 
-        // Если deep link Lens не поддерживается, открываем приложение Google,
-        // а не отправляем пользователя на случайный сайт в браузере.
         try {
-            Intent google = getPackageManager().getLaunchIntentForPackage(googlePackage);
-            if (google != null) {
-                google.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Сначала открываем само приложение Google через его LAUNCHER activity.
+            Intent google = new Intent(Intent.ACTION_MAIN);
+            google.addCategory(Intent.CATEGORY_LAUNCHER);
+            google.setPackage(googlePackage);
+            google.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+
+            List<ResolveInfo> matches = pm.queryIntentActivities(google, 0);
+            if (matches != null && !matches.isEmpty()) {
+                google.setClassName(googlePackage, matches.get(0).activityInfo.name);
                 startActivity(google);
                 return;
             }
-        } catch (ActivityNotFoundException ignored) {
+
+            // Дополнительный стандартный способ получить стартовую Activity пакета.
+            Intent launch = pm.getLaunchIntentForPackage(googlePackage);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+                return;
+            }
+            say("Приложение Google не найдено. Проверьте, что оно установлено.", null);
+        } catch (Exception e) {
+            say("Android не разрешил запустить Google. Проверьте разрешения приложения и повторите.", null);
         }
-        say("Не удалось запустить приложение Google. Проверьте, что оно установлено.", null);
     }
 
     /** Сначала ищет Incy, затем установленное приложение с названием VPN. */
