@@ -656,8 +656,12 @@ public class MainActivity extends Activity {
         for (String a : alternatives) {
             String t = norm(a);
             boolean wake = hasWake(t);
-            if (continuous && !manual && prefixEnabled && !wake) continue; // префикс можно отключить верхней кнопкой
-            int id = match(stripWake(t));
+            String withoutWake = stripWake(t);
+            boolean greeting = withoutWake.contains("привет") || withoutWake.contains("здравствуй")
+                    || withoutWake.contains("доброе утро") || withoutWake.contains("как дела")
+                    || withoutWake.contains("как ты") || withoutWake.contains("спасибо");
+            if (continuous && !manual && prefixEnabled && !wake && !greeting) continue;
+            int id = match(withoutWake);
             if (id != 0) {
                 runCommand(id);
                 return;
