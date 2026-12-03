@@ -360,12 +360,9 @@ public class MainActivity extends Activity {
         }
         manual = isManual;
         if (recognizer == null) {
-            ComponentName googleService = findGoogleRecognitionService();
-            if (googleService != null && android.os.Build.VERSION.SDK_INT >= 31) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this, googleService);
-            } else {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            }
+            // Use Android's selected default recognition provider. Do not force
+            // the Google component: OEM firmware may expose it but reject direct binding.
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
             recognizer.setRecognitionListener(listener);
         }
         recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -377,9 +374,8 @@ public class MainActivity extends Activity {
             recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru");
             recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru");
         } else {
-            // Let the Google recognition service choose its installed/default locale,
-            // while still expressing Russian as the preferred language.
-            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU");
+            // Final fallback: omit both locale extras and let the system-selected
+            // recognition provider use its own configured/default language.
         }
         recIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
         recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
@@ -521,7 +517,7 @@ public class MainActivity extends Activity {
                         if (resumed && !speaking && !active && (continuous || manual)) startListening(manual && !continuous);
                     }, 700);
                 } else {
-                    setStatus("Google не предоставляет русский язык для распознавания. Проверьте языки голосового ввода в настройках Google.");
+                    setStatus("Служба распознавания отклонила русский язык (ошибка " + error + "). Проверьте язык службы распознавания Android.");
                 }
                 return;
             }
