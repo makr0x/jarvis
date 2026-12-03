@@ -314,8 +314,8 @@ public class MainActivity extends Activity {
             setStatus("Установите русский голос: Настройки → Синтез речи");
         }
         pickMaleVoice();
-        tts.setPitch(0.62f);       // ниже тон — «баритон Джарвиса»
-        tts.setSpeechRate(0.93f);  // чуть медленнее, размеренно
+        tts.setPitch(0.78f);       // спокойный низкий тембр без чрезмерного искажения
+        tts.setSpeechRate(0.88f);  // размеренная подача в стиле киношного ИИ
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String utteranceId) {
@@ -657,8 +657,14 @@ public class MainActivity extends Activity {
             }
         }
 
-        String t = norm(first);
-        if (manual || hasWake(t)) {
+        String t = norm(stripWake(norm(first)));
+        if (t.contains("привет") || t.contains("здравствуй") || t.contains("доброе утро")) {
+            say("Здравствуйте. Рад вас слышать. Все системы работают штатно.", null);
+        } else if (t.contains("как дела") || t.contains("как ты")) {
+            say("Благодарю за вопрос. Все системы в норме. Готов к выполнению ваших команд.", null);
+        } else if (t.contains("спасибо")) {
+            say("Всегда к вашим услугам.", null);
+        } else if (manual || hasWake(norm(first))) {
             say("Не понял команду. Повторите, пожалуйста.", null);
         } else {
             afterListen();
@@ -671,45 +677,50 @@ public class MainActivity extends Activity {
                 say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
                 break;
             case 2:
-                openNeural();
+                say("Выполняю. Открываю Google Объектив.", this::openNeuralNow);
                 break;
             case 3:
-                openVpn();
+                say("Выполняю. Запускаю VPN.", this::openVpn);
                 break;
             default:
                 afterListen();
         }
     }
 
-    /** Открывает Google Lens внутри приложения Google, сразу на экране объектива. */
-    private void openNeural() {
+    /** Пытается открыть именно режим Google Lens в приложении Google. */
+    private void openNeuralNow() {
+        String googlePackage = "com.google.android.googlequicksearchbox";
         Uri[] lensLinks = {
                 Uri.parse("googleapp://lens"),
-                Uri.parse("google://lens")
+                Uri.parse("google://lens"),
+                Uri.parse("https://lens.google.com/")
         };
         for (Uri uri : lensLinks) {
             try {
                 Intent lens = new Intent(Intent.ACTION_VIEW, uri);
-                lens.setPackage("com.google.android.googlequicksearchbox");
+                lens.setPackage(googlePackage);
                 lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(lens);
-                return;
+                if (lens.resolveActivity(getPackageManager()) != null) {
+                    startActivity(lens);
+                    return;
+                }
             } catch (ActivityNotFoundException ignored) {
-                // Пробуем следующий известный способ запуска Google Lens.
+                // Проверяем следующий поддерживаемый адрес Google Lens.
             }
         }
 
-        // Запасной вариант: отдельное приложение Google Lens, если оно установлено.
+        // Если deep link Lens не поддерживается, открываем приложение Google,
+        // а не отправляем пользователя на случайный сайт в браузере.
         try {
-            Intent lensApp = getPackageManager().getLaunchIntentForPackage("com.google.ar.lens");
-            if (lensApp != null) {
-                lensApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(lensApp);
+            Intent google = getPackageManager().getLaunchIntentForPackage(googlePackage);
+            if (google != null) {
+                google.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(google);
                 return;
             }
         } catch (ActivityNotFoundException ignored) {
         }
-        say("Не удалось открыть Google Объектив. Проверьте, что приложение Google установлено и обновлено.", null);
+        say("Не удалось запустить приложение Google. Проверьте, что оно установлено.", null);
     }
 
     /** Сначала ищет Incy, затем установленное приложение с названием VPN. */
