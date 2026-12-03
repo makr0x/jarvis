@@ -1,0 +1,710 @@
+package com.myjarvis.assistant;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.BlurMaskFilter;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+public class MainActivity extends Activity {
+
+    private static final int REQ_AUDIO = 1;
+    private static final int BG = 0xFF03080F;
+    private static final int CYAN = 0xFF00E5FF;
+
+    private static final String[] WAKE_WORDS = {
+            "джарвис", "джарвес", "жарвис", "чарвис", "джервис", "jarvis"
+    };
+
+    private OrbView orb;
+    private TextView status;
+    private TextView heard;
+    private Button modeBtn;
+
+    private SpeechRecognizer recognizer;
+    private Intent recIntent;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+
+    private boolean continuous = false; // режим «всегда слушать» (нужно слово Джарвис)
+    private boolean active = false;     // идёт распознавание
+    private boolean speaking = false;   // Джарвис говорит
+    private boolean resumed = false;    // приложение на экране
+    private boolean manual = false;     // запуск нажатием на сферу (слово Джарвис не нужно)
+    private Runnable afterSpeech;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        buildUi();
+
+        tts = new TextToSpeech(this, this::onTtsInit);
+
+        if (!hasMic()) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (continuous && hasMic() && !speaking) {
+            startListening(false);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        ui.removeCallbacksAndMessages(null);
+        active = false;
+        if (recognizer != null) recognizer.cancel();
+        if (tts != null && speaking) tts.stop();
+        speaking = false;
+        afterSpeech = null;
+        if (orb != null) orb.setState(0);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_AUDIO) {
+            if (hasMic()) {
+                setStatus("Микрофон разрешён. Нажмите на сферу и говорите.");
+            } else {
+                setStatus("Без доступа к микрофону я вас не услышу.");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(16), dp(20), dp(16));
+
+        TextView title = new TextView(this);
+        title.setText("J.A.R.V.I.S");
+        title.setTextColor(CYAN);
+        title.setTextSize(28);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        title.setLetterSpacing(0.25f);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView sub = new TextView(this);
+        sub.setText("ГОЛОСОВОЙ АССИСТЕНТ");
+        sub.setTextColor(0x8800E5FF);
+        sub.setTextSize(11);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setLetterSpacing(0.35f);
+        sub.setGravity(Gravity.CENTER);
+        root.addView(sub, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        orb = new OrbView(this);
+        orb.setOnClickListener(v -> {
+            if (speaking) return;
+            if (active) {
+                stopListening();
+                setStatus("Нажмите на сферу и говорите");
+            } else {
+                startListening(true);
+            }
+        });
+        root.addView(orb, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        status = new TextView(this);
+        status.setText("Инициализация систем...");
+        status.setTextColor(0xFFE0FBFF);
+        status.setTextSize(16);
+        status.setTypeface(Typeface.MONOSPACE);
+        status.setGravity(Gravity.CENTER);
+        root.addView(status, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        heard = new TextView(this);
+        heard.setText(" ");
+        heard.setTextColor(0x9900E5FF);
+        heard.setTextSize(13);
+        heard.setTypeface(Typeface.MONOSPACE, Typeface.ITALIC);
+        heard.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hp.topMargin = dp(6);
+        root.addView(heard, hp);
+
+        TextView hints = new TextView(this);
+        hints.setText("«Джарвис, открой нейронку»\n«Джарвис, открой впн»\n«Джарвис, закрой приложение»");
+        hints.setTextColor(0x6600E5FF);
+        hints.setTextSize(12);
+        hints.setTypeface(Typeface.MONOSPACE);
+        hints.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hintP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintP.topMargin = dp(14);
+        root.addView(hints, hintP);
+
+        modeBtn = new Button(this);
+        modeBtn.setAllCaps(false);
+        modeBtn.setStateListAnimator(null);
+        modeBtn.setTextColor(CYAN);
+        modeBtn.setTextSize(13);
+        modeBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setCornerRadius(dp(14));
+        gd.setStroke(dp(1), CYAN);
+        gd.setColor(0x2200E5FF);
+        modeBtn.setBackground(gd);
+        updateModeButton();
+        modeBtn.setOnClickListener(v -> toggleContinuous());
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        bp.topMargin = dp(16);
+        root.addView(modeBtn, bp);
+
+        setContentView(root);
+    }
+
+    private void updateModeButton() {
+        modeBtn.setText(continuous
+                ? "ВСЕГДА СЛУШАТЬ («Джарвис…»): ВКЛ"
+                : "ВСЕГДА СЛУШАТЬ («Джарвис…»): ВЫКЛ");
+    }
+
+    private void setStatus(String s) {
+        if (status != null) status.setText(s);
+    }
+
+    private boolean hasMic() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void toggleContinuous() {
+        if (!hasMic()) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+            return;
+        }
+        continuous = !continuous;
+        updateModeButton();
+        if (continuous) {
+            if (!speaking) startListening(false);
+        } else {
+            stopListening();
+            setStatus("Нажмите на сферу и говорите");
+        }
+    }
+
+    // ------------------------------------------------------------------ голос (TTS)
+
+    private void onTtsInit(int st) {
+        if (tts == null) return;
+        if (st != TextToSpeech.SUCCESS) {
+            setStatus("Голосовой движок недоступен");
+            return;
+        }
+        int r = tts.setLanguage(new Locale("ru", "RU"));
+        ttsReady = (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED);
+        if (!ttsReady) {
+            setStatus("Установите русский голос: Настройки → Синтез речи");
+        }
+        pickMaleVoice();
+        tts.setPitch(0.62f);       // ниже тон — «баритон Джарвиса»
+        tts.setSpeechRate(0.93f);  // чуть медленнее, размеренно
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String utteranceId) {
+            }
+
+            @Override
+            public void onDone(String utteranceId) {
+                ui.post(MainActivity.this::speechFinished);
+            }
+
+            @Override
+            public void onError(String utteranceId) {
+                ui.post(MainActivity.this::speechFinished);
+            }
+        });
+
+        ui.postDelayed(() -> {
+            if (resumed && hasMic() && !active && !speaking) {
+                say("Системы запущены. Я слушаю вас.", () -> startListening(true));
+            }
+        }, 400);
+    }
+
+    private void pickMaleVoice() {
+        try {
+            Set<Voice> voices = tts.getVoices();
+            if (voices == null) return;
+            Voice best = null;
+            for (Voice v : voices) {
+                if (!"ru".equals(v.getLocale().getLanguage())) continue;
+                String n = v.getName().toLowerCase(Locale.ROOT);
+                if (n.contains("female")) continue;
+                if (n.contains("male") || n.contains("-rud-") || n.contains("-ruf-")) {
+                    if (best == null || !v.isNetworkConnectionRequired()) best = v;
+                }
+            }
+            if (best != null) tts.setVoice(best);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void say(String text, Runnable after) {
+        setStatus(text);
+        if (!ttsReady || tts == null) {
+            if (after != null) ui.post(after);
+            else ui.post(this::afterListen);
+            return;
+        }
+        speaking = true;
+        afterSpeech = after;
+        active = false;
+        if (recognizer != null) recognizer.cancel();
+        orb.setState(2);
+        int res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, new Bundle(), "jv" + System.nanoTime());
+        if (res == TextToSpeech.ERROR) speechFinished();
+    }
+
+    private void speechFinished() {
+        speaking = false;
+        orb.setState(0);
+        Runnable r = afterSpeech;
+        afterSpeech = null;
+        if (r != null) r.run();
+        else afterListen();
+    }
+
+    // ------------------------------------------------------------------ распознавание речи
+
+    private void startListening(boolean isManual) {
+        if (active || speaking) return;
+        if (!hasMic()) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus("Распознавание речи недоступно. Установите приложение «Google».");
+            return;
+        }
+        manual = isManual;
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(listener);
+        }
+        if (recIntent == null) {
+            recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
+            recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
+        }
+        active = true;
+        orb.setState(1);
+        setStatus(isManual ? "Слушаю..." : "Жду слово «Джарвис»...");
+        recognizer.startListening(recIntent);
+    }
+
+    private void stopListening() {
+        active = false;
+        if (recognizer != null) recognizer.cancel();
+        orb.setState(speaking ? 2 : 0);
+    }
+
+    private void afterListen() {
+        orb.setState(speaking ? 2 : 0);
+        if (continuous && resumed && !speaking) {
+            setStatus("Жду слово «Джарвис»...");
+            ui.postDelayed(() -> {
+                if (continuous && resumed && !speaking && !active) startListening(false);
+            }, 400);
+        } else if (!speaking) {
+            setStatus("Нажмите на сферу и говорите");
+        }
+    }
+
+    private final RecognitionListener listener = new RecognitionListener() {
+        @Override
+        public void onReadyForSpeech(Bundle params) {
+        }
+
+        @Override
+        public void onBeginningOfSpeech() {
+        }
+
+        @Override
+        public void onRmsChanged(float rmsdB) {
+            orb.setLevel(rmsdB);
+        }
+
+        @Override
+        public void onBufferReceived(byte[] buffer) {
+        }
+
+        @Override
+        public void onEndOfSpeech() {
+        }
+
+        @Override
+        public void onEvent(int eventType, Bundle params) {
+        }
+
+        @Override
+        public void onPartialResults(Bundle partialResults) {
+            ArrayList<String> p = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (p != null && !p.isEmpty()) heard.setText("«" + p.get(0) + "»");
+        }
+
+        @Override
+        public void onError(int error) {
+            active = false;
+            if (speaking) return;
+            if (error == SpeechRecognizer.ERROR_CLIENT) return; // после cancel()
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                orb.setState(0);
+                setStatus("Нет доступа к микрофону");
+                return;
+            }
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                if (manual && !continuous) {
+                    orb.setState(0);
+                    setStatus("Не расслышал. Нажмите на сферу и повторите.");
+                } else {
+                    afterListen();
+                }
+                return;
+            }
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                if (recognizer != null) recognizer.cancel();
+                ui.postDelayed(() -> {
+                    if (resumed && !speaking && !active && (continuous || manual)) startListening(manual);
+                }, 800);
+                return;
+            }
+            orb.setState(0);
+            setStatus("Ошибка распознавания (" + error + "). Нужен интернет или приложение Google.");
+            if (continuous && resumed) {
+                ui.postDelayed(() -> {
+                    if (continuous && resumed && !speaking && !active) startListening(false);
+                }, 2000);
+            }
+        }
+
+        @Override
+        public void onResults(Bundle results) {
+            active = false;
+            ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (r == null || r.isEmpty()) {
+                afterListen();
+                return;
+            }
+            handleSpeech(r);
+        }
+    };
+
+    // ------------------------------------------------------------------ команды
+
+    private static String norm(String s) {
+        s = s.toLowerCase(Locale.ROOT).replace('ё', 'е');
+        s = s.replaceAll("[^a-zа-я0-9 ]", " ");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
+    private static boolean hasWake(String t) {
+        for (String w : WAKE_WORDS) if (t.contains(w)) return true;
+        return false;
+    }
+
+    private static String stripWake(String t) {
+        for (String w : WAKE_WORDS) {
+            int i = t.indexOf(w);
+            if (i >= 0) return t.substring(i + w.length()).trim();
+        }
+        return t;
+    }
+
+    /** 1 = закрыть приложение, 2 = нейронка (Google), 3 = VPN (Incy), 0 = не команда */
+    private static int match(String c) {
+        boolean open = c.contains("откр") || c.contains("запуст") || c.contains("включ");
+        if (c.contains("закр") && (c.contains("прилож") || c.contains("себя") || c.contains("джарвис"))) {
+            return 1;
+        }
+        if (c.contains("нейро")) {
+            return open ? 2 : 0;
+        }
+        if (open && (c.contains("впн") || c.contains("vpn") || c.contains("в п н")
+                || c.contains("вэпэен") || c.contains("вэпээн"))) {
+            return 3;
+        }
+        return 0;
+    }
+
+    private void handleSpeech(List<String> alternatives) {
+        String first = alternatives.get(0);
+        heard.setText("«" + first + "»");
+
+        for (String a : alternatives) {
+            String t = norm(a);
+            boolean wake = hasWake(t);
+            if (continuous && !manual && !wake) continue; // в режиме «всегда слушать» нужно слово Джарвис
+            int id = match(stripWake(t));
+            if (id != 0) {
+                runCommand(id);
+                return;
+            }
+        }
+
+        String t = norm(first);
+        if (manual || hasWake(t)) {
+            say("Не понял команду. Повторите, пожалуйста.", null);
+        } else {
+            afterListen();
+        }
+    }
+
+    private void runCommand(int id) {
+        switch (id) {
+            case 1:
+                say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
+                break;
+            case 2:
+                say("Открываю нейросеть.", this::openNeural);
+                break;
+            case 3:
+                say("Открываю ВПН.", this::openVpn);
+                break;
+            default:
+                afterListen();
+        }
+    }
+
+    /** Открывает браузер Google и страницу Google Объектив — там кнопка «сфотографировать». */
+    private void openNeural() {
+        Uri uri = Uri.parse("https://lens.google.com/");
+        Intent i = new Intent(Intent.ACTION_VIEW, uri);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            i.setPackage("com.android.chrome");
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            try {
+                Intent j = new Intent(Intent.ACTION_VIEW, uri);
+                j.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(j);
+            } catch (ActivityNotFoundException e2) {
+                say("Не нашёл браузер.", null);
+            }
+        }
+    }
+
+    /** Ищет среди установленных приложений то, чьё название содержит «Incy», и запускает его. */
+    private void openVpn() {
+        PackageManager pm = getPackageManager();
+        Intent main = new Intent(Intent.ACTION_MAIN);
+        main.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+        for (ResolveInfo ri : apps) {
+            String label = String.valueOf(ri.loadLabel(pm)).toLowerCase(Locale.ROOT);
+            String pkg = ri.activityInfo.packageName.toLowerCase(Locale.ROOT);
+            if (label.contains("incy") || label.contains("инси") || pkg.contains("incy")) {
+                Intent launch = pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return;
+                }
+            }
+        }
+        say("Приложение Incy не найдено на телефоне. Установите его, и я смогу его открывать.", null);
+    }
+
+    // ------------------------------------------------------------------ анимированная сфера
+
+    static class OrbView extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path tri = new Path();
+        private float t = 0f;
+        private float level = 0f;
+        private float target = 0f;
+        private int state = 0; // 0 покой, 1 слушаю, 2 говорю
+        private long last = 0;
+
+        OrbView(Context c) {
+            super(c);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+
+        void setState(int s) {
+            state = s;
+        }
+
+        void setLevel(float rms) {
+            target = Math.max(0f, Math.min(1f, (rms + 2f) / 12f));
+        }
+
+        private static int alpha(int color, float a) {
+            a = Math.max(0f, Math.min(1f, a));
+            return (Math.round(a * 255) << 24) | (color & 0x00FFFFFF);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            long now = SystemClock.uptimeMillis();
+            float dt = last == 0 ? 0.016f : Math.min(0.05f, (now - last) / 1000f);
+            last = now;
+            t += dt;
+            level += (target - level) * 0.2f;
+            target *= 0.95f;
+
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float R = Math.min(getWidth(), getHeight()) * 0.40f;
+            if (R <= 0) {
+                postInvalidateOnAnimation();
+                return;
+            }
+
+            float speed = state == 0 ? 18f : (state == 1 ? 55f : 90f);
+            float pulse;
+            if (state == 0) pulse = 0.45f + 0.15f * (float) Math.sin(t * 1.5f);
+            else if (state == 1) pulse = 0.55f + level * 0.9f;
+            else pulse = 0.65f + 0.3f * Math.abs((float) Math.sin(t * 7f));
+            int color = state == 2 ? 0xFF7DF3FF : 0xFF00E5FF;
+
+            // свечение
+            p.setStyle(Paint.Style.FILL);
+            p.setMaskFilter(null);
+            p.setShader(new RadialGradient(cx, cy, R * 1.25f,
+                    new int[]{alpha(color, 0.55f * pulse), alpha(color, 0.16f * pulse), 0x00000000},
+                    new float[]{0f, 0.6f, 1f}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, R * 1.25f, p);
+            p.setShader(null);
+
+            // ядро
+            p.setColor(alpha(0xFFFFFFFF, 0.85f));
+            p.setMaskFilter(new BlurMaskFilter(R * 0.10f, BlurMaskFilter.Blur.NORMAL));
+            c.drawCircle(cx, cy, R * 0.20f * (0.9f + 0.25f * pulse), p);
+            p.setMaskFilter(null);
+
+            // треугольник реактора
+            tri.reset();
+            float tr = R * 0.42f;
+            float ta = -t * speed * 0.8f;
+            for (int i = 0; i < 3; i++) {
+                double ang = Math.toRadians(ta + i * 120 - 90);
+                float x = cx + tr * (float) Math.cos(ang);
+                float y = cy + tr * (float) Math.sin(ang);
+                if (i == 0) tri.moveTo(x, y);
+                else tri.lineTo(x, y);
+            }
+            tri.close();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(R * 0.012f + 1.5f);
+            p.setColor(alpha(color, 0.8f));
+            c.drawPath(tri, p);
+
+            // внутреннее тонкое кольцо
+            p.setStrokeWidth(2f);
+            p.setColor(alpha(color, 0.35f));
+            c.drawCircle(cx, cy, R * 0.62f, p);
+
+            // кольцо 2 — против часовой
+            RectF o2 = new RectF(cx - R * 0.80f, cy - R * 0.80f, cx + R * 0.80f, cy + R * 0.80f);
+            p.setStrokeWidth(R * 0.022f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(alpha(color, 0.75f));
+            for (int k = 0; k < 6; k++) {
+                c.drawArc(o2, -t * speed * 1.4f + k * 60f, 34f, false, p);
+            }
+
+            // кольцо 1 — по часовой
+            RectF o1 = new RectF(cx - R, cy - R, cx + R, cy + R);
+            p.setStrokeWidth(R * 0.035f);
+            p.setColor(alpha(color, 0.95f));
+            for (int k = 0; k < 4; k++) {
+                c.drawArc(o1, t * speed + k * 90f, 62f, false, p);
+            }
+            p.setStrokeCap(Paint.Cap.BUTT);
+
+            // риски по окружности
+            p.setStrokeWidth(2f);
+            float rot = t * speed * 0.25f;
+            for (int i = 0; i < 72; i++) {
+                boolean major = (i % 6 == 0);
+                double ang = Math.toRadians(rot + i * 5);
+                float r1 = R * 1.08f;
+                float r2 = R * (major ? 1.16f : 1.12f);
+                p.setColor(alpha(color, major ? 0.7f : 0.3f));
+                c.drawLine(cx + r1 * (float) Math.cos(ang), cy + r1 * (float) Math.sin(ang),
+                        cx + r2 * (float) Math.cos(ang), cy + r2 * (float) Math.sin(ang), p);
+            }
+
+            postInvalidateOnAnimation();
+        }
+    }
+}
