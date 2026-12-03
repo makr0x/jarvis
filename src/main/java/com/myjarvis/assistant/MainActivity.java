@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -22,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
@@ -65,6 +67,8 @@ public class MainActivity extends Activity {
     private boolean resumed = false;    // приложение на экране
     private boolean manual = false;     // запуск нажатием на сферу (слово Джарвис не нужно)
     private int clientErrorRetries = 0;
+    private boolean starting = false;
+    private boolean useShortRussianLocale = false;
     private Runnable afterSpeech;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -100,6 +104,7 @@ public class MainActivity extends Activity {
         resumed = false;
         ui.removeCallbacksAndMessages(null);
         active = false;
+        starting = false;
         if (recognizer != null) recognizer.cancel();
         if (tts != null && speaking) tts.stop();
         speaking = false;
@@ -344,7 +349,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ распознавание речи
 
     private void startListening(boolean isManual) {
-        if (active || speaking) return;
+        if (active || starting || speaking) return;
         if (!hasMic()) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
             return;
@@ -355,24 +360,69 @@ public class MainActivity extends Activity {
         }
         manual = isManual;
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            ComponentName googleService = findGoogleRecognitionService();
+            if (googleService != null && android.os.Build.VERSION.SDK_INT >= 31) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this, googleService);
+            } else {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            }
             recognizer.setRecognitionListener(listener);
         }
-        if (recIntent == null) {
-            recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
-            recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
-        }
+        recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, useShortRussianLocale ? "ru" : "ru-RU");
+        recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, useShortRussianLocale ? "ru" : "ru-RU");
+        recIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false);
+        recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
         active = true;
+        starting = true;
         orb.setState(1);
         setStatus(isManual ? "Слушаю..." : "Жду слово «Джарвис»...");
-        recognizer.startListening(recIntent);
+        // On some Realme firmware the recognition service needs a moment to bind.
+        ui.postDelayed(() -> {
+            if (!active || !starting || recognizer == null || !resumed) return;
+            starting = false;
+            try {
+                recognizer.startListening(recIntent);
+            } catch (RuntimeException e) {
+                active = false;
+                recreateRecognizer();
+                setStatus("Не удалось запустить распознавание. Нажмите на сферу ещё раз.");
+                orb.setState(0);
+            }
+        }, 350);
+    }
+
+    private ComponentName findGoogleRecognitionService() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return null;
+        try {
+            Intent query = new Intent(RecognitionService.SERVICE_INTERFACE);
+            List<ResolveInfo> services = getPackageManager().queryIntentServices(query, PackageManager.MATCH_ALL);
+            for (ResolveInfo info : services) {
+                if (info.serviceInfo != null
+                        && "com.google.android.googlequicksearchbox".equals(info.serviceInfo.packageName)) {
+                    return new ComponentName(info.serviceInfo.packageName, info.serviceInfo.name);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void recreateRecognizer() {
+        starting = false;
+        active = false;
+        if (recognizer != null) {
+            try { recognizer.cancel(); } catch (Exception ignored) { }
+            try { recognizer.destroy(); } catch (Exception ignored) { }
+            recognizer = null;
+        }
     }
 
     private void stopListening() {
         active = false;
+        starting = false;
         if (recognizer != null) recognizer.cancel();
         orb.setState(speaking ? 2 : 0);
     }
@@ -392,6 +442,7 @@ public class MainActivity extends Activity {
     private final RecognitionListener listener = new RecognitionListener() {
         @Override
         public void onReadyForSpeech(Bundle params) {
+            starting = false;
             clientErrorRetries = 0;
             setStatus("Микрофон готов. Говорите...");
         }
@@ -427,14 +478,12 @@ public class MainActivity extends Activity {
         @Override
         public void onError(int error) {
             active = false;
+            starting = false;
             if (speaking) return;
             if (error == SpeechRecognizer.ERROR_CLIENT) {
                 orb.setState(0);
                 // Recreate the recognizer: ERROR_CLIENT may leave its service connection unusable.
-                if (recognizer != null) {
-                    try { recognizer.destroy(); } catch (Exception ignored) { }
-                    recognizer = null;
-                }
+                recreateRecognizer();
                 if (clientErrorRetries < 2 && resumed && (continuous || manual)) {
                     clientErrorRetries++;
                     setStatus("Перезапускаю службу распознавания (" + clientErrorRetries + "/2)...");
@@ -445,6 +494,21 @@ public class MainActivity extends Activity {
                     }, 1500);
                 } else {
                     setStatus("Служба распознавания завершилась с ошибкой. Перезапустите Jarvis.");
+                }
+                return;
+            }
+            if (error == 12) { // ERROR_LANGUAGE_NOT_SUPPORTED on newer Android versions
+                orb.setState(0);
+                if (!useShortRussianLocale && resumed && (continuous || manual)) {
+                    useShortRussianLocale = true;
+                    recreateRecognizer();
+                    recIntent = null;
+                    setStatus("Пробую альтернативный код русского языка...");
+                    ui.postDelayed(() -> {
+                        if (resumed && !speaking && !active && (continuous || manual)) startListening(manual && !continuous);
+                    }, 700);
+                } else {
+                    setStatus("Служба распознавания не поддерживает русский язык. Проверьте языки в Google и голосовом вводе.");
                 }
                 return;
             }
@@ -481,6 +545,7 @@ public class MainActivity extends Activity {
         @Override
         public void onResults(Bundle results) {
             active = false;
+            starting = false;
             ArrayList<String> r = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             if (r == null || r.isEmpty()) {
                 if (manual && !continuous) {
