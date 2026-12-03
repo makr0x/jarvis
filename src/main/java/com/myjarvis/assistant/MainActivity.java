@@ -85,7 +85,13 @@ public class MainActivity extends Activity {
         prefixEnabled = getPreferences(MODE_PRIVATE).getBoolean("prefix_enabled", true);
         buildUi();
 
-        tts = new TextToSpeech(this, this::onTtsInit);
+        // Prefer Google's TTS engine when installed; otherwise use the system default.
+        try {
+            getPackageManager().getPackageInfo("com.google.android.tts", 0);
+            tts = new TextToSpeech(this, this::onTtsInit, "com.google.android.tts");
+        } catch (Exception ignored) {
+            tts = new TextToSpeech(this, this::onTtsInit);
+        }
 
         if (!hasMic()) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
@@ -354,7 +360,7 @@ public class MainActivity extends Activity {
                 // that lowering pitch can convert a female voice into a male one.
                 boolean explicitMale = name.contains("-rud-") || name.contains("male");
                 if (!explicitMale) continue;
-                int score = (name.contains("-rud-") ? 100 : 50)
+                int score = (name.contains("rud") ? 100 : 50)
                         + (v.isNetworkConnectionRequired() ? 0 : 20)
                         + v.getQuality();
                 if (score > bestScore) {
@@ -370,7 +376,7 @@ public class MainActivity extends Activity {
                 tts.setPitch(0.88f);
                 tts.setSpeechRate(0.88f);
             } else {
-                setStatus("Мужской русский голос не установлен. Выберите его в настройках синтеза речи Android.");
+                setStatus("В Google TTS не найден установленный русский мужской голос. Его нужно загрузить в настройках синтеза речи.");
             }
         } catch (Exception ignored) {
         }
@@ -655,6 +661,10 @@ public class MainActivity extends Activity {
                 || c.equals("lens") || c.contains("гугл линз")) {
             return open ? 2 : 0;
         }
+        if (open && (c.contains("ассистент") || c.contains("assistant")
+                || c.contains("голосовой помощник"))) {
+            return 4;
+        }
         if (open && (c.contains("впн") || c.contains("vpn") || c.contains("в п н")
                 || c.contains("вэпэен") || c.contains("вэпээн"))) {
             return 3;
@@ -722,61 +732,78 @@ public class MainActivity extends Activity {
             case 3:
                 say("Выполняю. Запускаю VPN.", this::openVpn);
                 break;
+            case 4:
+                say("Выполняю. Запускаю Google Assistant.", this::openGoogleAssistant);
+                break;
             default:
                 afterListen();
         }
     }
 
-    /** Сначала пробует открыть отдельную активность Google Lens, затем Lens-ссылку,
-     * и только после этого — главное приложение Google как безопасный запасной вариант. */
+    /** Google Lens deep-link contract used by Google's Android integration.
+     * If the installed Google build does not expose it, open the Google app itself. */
     private void openNeuralNow() {
         final String googlePackage = "com.google.android.googlequicksearchbox";
+        String[] lensUris = {"googleapp://lens", "google://lens"};
+        for (String value : lensUris) {
+            try {
+                Intent lens = new Intent(Intent.ACTION_VIEW, Uri.parse(value));
+                lens.setPackage(googlePackage);
+                lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(lens);
+                setStatus("Открываю Google Объектив...");
+                return;
+            } catch (Exception ignored) {
+                // Try the next supported route.
+            }
+        }
+
         try {
-            // На некоторых Android-устройствах Lens установлен отдельным пакетом.
-            Intent lens = new Intent(Intent.ACTION_MAIN);
-            lens.addCategory(Intent.CATEGORY_LAUNCHER);
-            lens.setClassName("com.google.ar.lens",
-                    "com.google.vr.apps.ornament.app.lens.LensLauncherActivity");
-            lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(lens);
+            Intent launch = getPackageManager().getLaunchIntentForPackage(googlePackage);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                startActivity(launch);
+                setStatus("Google открыт. Нажмите значок Объектива.");
+                return;
+            }
+            setStatus("Не удалось найти Google. Проверьте, что приложение включено.");
+        } catch (Exception e) {
+            setStatus("Не удалось открыть Google. Проверьте, что приложение не отключено.");
+        }
+    }
+
+    /** Opens the Android assistant handler, preferring the Google app. */
+    private void openGoogleAssistant() {
+        final String googlePackage = "com.google.android.googlequicksearchbox";
+        try {
+            Intent assist = new Intent(Intent.ACTION_ASSIST);
+            assist.setPackage(googlePackage);
+            assist.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(assist);
+            setStatus("Запускаю Google Assistant...");
             return;
         } catch (Exception ignored) {
-            // Lens may be integrated into the Google app instead of being standalone.
         }
-
         try {
-            Intent lensLink = new Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens"));
-            lensLink.setPackage(googlePackage);
-            lensLink.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (lensLink.resolveActivity(getPackageManager()) != null) {
-                startActivity(lensLink);
-                return;
-            }
+            Intent voice = new Intent("android.intent.action.VOICE_COMMAND");
+            voice.setPackage(googlePackage);
+            voice.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(voice);
+            setStatus("Запускаю голосовой помощник Google...");
+            return;
         } catch (Exception ignored) {
         }
-
         try {
-            Intent google = new Intent(Intent.ACTION_MAIN);
-            google.addCategory(Intent.CATEGORY_LAUNCHER);
-            google.setPackage(googlePackage);
-            google.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            List<ResolveInfo> matches = getPackageManager().queryIntentActivities(google, 0);
-            if (matches != null && !matches.isEmpty()) {
-                google.setClassName(googlePackage, matches.get(0).activityInfo.name);
-                startActivity(google);
-                say("Отдельный запуск Объектива недоступен на этом устройстве. Открыл Google. Нажмите значок Объектива.", null);
-                return;
-            }
             Intent launch = getPackageManager().getLaunchIntentForPackage(googlePackage);
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(launch);
-                say("Открыл Google. Если Объектив не запустился автоматически, нажмите его значок.", null);
+                setStatus("Google открыт. Запустите Assistant кнопкой микрофона.");
                 return;
             }
-            say("Не нашёл приложение Google или Объектив. Проверьте, что Google установлен.", null);
+            setStatus("Google Assistant недоступен. Проверьте, что Google включён.");
         } catch (Exception e) {
-            say("Не удалось открыть Google Объектив. Проверьте, что приложение Google обновлено.", null);
+            setStatus("Не удалось запустить Google Assistant.");
         }
     }
 
