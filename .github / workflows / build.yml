@@ -37,3 +37,5 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Jarvis build ${{ github.run_number }}
           files: build/outputs/apk/debug/*.apk
+
+          
