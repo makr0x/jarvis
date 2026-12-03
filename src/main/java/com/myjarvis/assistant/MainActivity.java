@@ -55,13 +55,15 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView heard;
     private Button modeBtn;
+    private Button prefixBtn;
 
     private SpeechRecognizer recognizer;
     private Intent recIntent;
     private TextToSpeech tts;
     private boolean ttsReady = false;
 
-    private boolean continuous = false; // режим «всегда слушать» (нужно слово Джарвис)
+    private boolean continuous = false; // режим «всегда слушать»
+    private boolean prefixEnabled = true; // требовать слово «Джарвис» перед командой
     private boolean active = false;     // идёт распознавание
     private boolean speaking = false;   // Джарвис говорит
     private boolean resumed = false;    // приложение на экране
@@ -80,6 +82,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
+        prefixEnabled = getPreferences(MODE_PRIVATE).getBoolean("prefix_enabled", true);
         buildUi();
 
         tts = new TextToSpeech(this, this::onTtsInit);
@@ -170,6 +173,24 @@ public class MainActivity extends Activity {
         root.addView(sub, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        prefixBtn = new Button(this);
+        prefixBtn.setAllCaps(false);
+        prefixBtn.setStateListAnimator(null);
+        prefixBtn.setTextColor(CYAN);
+        prefixBtn.setTextSize(12);
+        prefixBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        GradientDrawable prefixBg = new GradientDrawable();
+        prefixBg.setCornerRadius(dp(12));
+        prefixBg.setStroke(dp(1), CYAN);
+        prefixBg.setColor(0x2200E5FF);
+        prefixBtn.setBackground(prefixBg);
+        updatePrefixButton();
+        prefixBtn.setOnClickListener(v -> togglePrefix());
+        LinearLayout.LayoutParams prefixP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        prefixP.topMargin = dp(10);
+        root.addView(prefixBtn, prefixP);
+
         orb = new OrbView(this);
         orb.setOnClickListener(v -> {
             if (speaking) return;
@@ -233,6 +254,21 @@ public class MainActivity extends Activity {
         root.addView(modeBtn, bp);
 
         setContentView(root);
+    }
+
+    private void updatePrefixButton() {
+        prefixBtn.setText(prefixEnabled
+                ? "ПРЕФИКС «ДЖАРВИС»: ВКЛ"
+                : "ПРЕФИКС «ДЖАРВИС»: ВЫКЛ");
+    }
+
+    private void togglePrefix() {
+        prefixEnabled = !prefixEnabled;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("prefix_enabled", prefixEnabled).apply();
+        updatePrefixButton();
+        setStatus(prefixEnabled
+                ? "Для команд нужно слово «Джарвис»"
+                : "Префикс отключён. Можно говорить команды сразу");
     }
 
     private void updateModeButton() {
@@ -613,7 +649,7 @@ public class MainActivity extends Activity {
         for (String a : alternatives) {
             String t = norm(a);
             boolean wake = hasWake(t);
-            if (continuous && !manual && !wake) continue; // в режиме «всегда слушать» нужно слово Джарвис
+            if (continuous && !manual && prefixEnabled && !wake) continue; // префикс можно отключить верхней кнопкой
             int id = match(stripWake(t));
             if (id != 0) {
                 runCommand(id);
@@ -635,54 +671,84 @@ public class MainActivity extends Activity {
                 say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
                 break;
             case 2:
-                say("Открываю нейросеть.", this::openNeural);
+                openNeural();
                 break;
             case 3:
-                say("Открываю ВПН.", this::openVpn);
+                openVpn();
                 break;
             default:
                 afterListen();
         }
     }
 
-    /** Открывает браузер Google и страницу Google Объектив — там кнопка «сфотографировать». */
+    /** Открывает Google Lens внутри приложения Google, сразу на экране объектива. */
     private void openNeural() {
-        Uri uri = Uri.parse("https://lens.google.com/");
-        Intent i = new Intent(Intent.ACTION_VIEW, uri);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            i.setPackage("com.android.chrome");
-            startActivity(i);
-        } catch (ActivityNotFoundException e) {
+        Uri[] lensLinks = {
+                Uri.parse("googleapp://lens"),
+                Uri.parse("google://lens")
+        };
+        for (Uri uri : lensLinks) {
             try {
-                Intent j = new Intent(Intent.ACTION_VIEW, uri);
-                j.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(j);
-            } catch (ActivityNotFoundException e2) {
-                say("Не нашёл браузер.", null);
+                Intent lens = new Intent(Intent.ACTION_VIEW, uri);
+                lens.setPackage("com.google.android.googlequicksearchbox");
+                lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(lens);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Пробуем следующий известный способ запуска Google Lens.
             }
         }
+
+        // Запасной вариант: отдельное приложение Google Lens, если оно установлено.
+        try {
+            Intent lensApp = getPackageManager().getLaunchIntentForPackage("com.google.ar.lens");
+            if (lensApp != null) {
+                lensApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(lensApp);
+                return;
+            }
+        } catch (ActivityNotFoundException ignored) {
+        }
+        say("Не удалось открыть Google Объектив. Проверьте, что приложение Google установлено и обновлено.", null);
     }
 
-    /** Ищет среди установленных приложений то, чьё название содержит «Incy», и запускает его. */
+    /** Сначала ищет Incy, затем установленное приложение с названием VPN. */
     private void openVpn() {
         PackageManager pm = getPackageManager();
         Intent main = new Intent(Intent.ACTION_MAIN);
         main.addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+        ResolveInfo vpnFallback = null;
         for (ResolveInfo ri : apps) {
             String label = String.valueOf(ri.loadLabel(pm)).toLowerCase(Locale.ROOT);
             String pkg = ri.activityInfo.packageName.toLowerCase(Locale.ROOT);
             if (label.contains("incy") || label.contains("инси") || pkg.contains("incy")) {
-                Intent launch = pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(launch);
-                    return;
-                }
+                launchApp(ri.activityInfo.packageName);
+                return;
+            }
+            if (vpnFallback == null && (label.contains("vpn") || label.contains("впн") || pkg.contains("vpn"))) {
+                vpnFallback = ri;
             }
         }
-        say("Приложение Incy не найдено на телефоне. Установите его, и я смогу его открывать.", null);
+        if (vpnFallback != null) {
+            launchApp(vpnFallback.activityInfo.packageName);
+            return;
+        }
+        say("Не нашёл установленное VPN-приложение.", null);
+    }
+
+    private void launchApp(String packageName) {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+            } else {
+                say("Не удалось запустить приложение.", null);
+            }
+        } catch (ActivityNotFoundException e) {
+            say("Не удалось запустить приложение.", null);
+        }
     }
 
     // ------------------------------------------------------------------ анимированная сфера
