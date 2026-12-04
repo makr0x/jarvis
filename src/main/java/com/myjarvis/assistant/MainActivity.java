@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -29,6 +30,9 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.provider.MediaStore;
+import androidx.core.content.FileProvider;
+import java.io.File;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -44,6 +48,8 @@ import java.util.Set;
 public class MainActivity extends Activity {
 
     private static final int REQ_AUDIO = 1;
+    private static final int REQ_CHATGPT_PHOTO = 2;
+    private static final String CHATGPT_PACKAGE = "com.openai.chatgpt";
     private static final int BG = 0xFF03080F;
     private static final int CYAN = 0xFF00E5FF;
 
@@ -74,6 +80,7 @@ public class MainActivity extends Activity {
     private Runnable afterSpeech;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private Uri chatGptPhotoUri;
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -231,7 +238,7 @@ public class MainActivity extends Activity {
         root.addView(heard, hp);
 
         TextView hints = new TextView(this);
-        hints.setText("«Джарвис, открой нейронку»\n«Джарвис, открой впн»\n«Джарвис, закрой приложение»");
+        hints.setText("«Джарвис, открой нейронку»\n«Джарвис, открой ChatGPT»\n«Джарвис, открой впн»\n«Джарвис, закрой приложение»");
         hints.setTextColor(0x6600E5FF);
         hints.setTextSize(12);
         hints.setTypeface(Typeface.MONOSPACE);
@@ -653,14 +660,14 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    /** 1 = закрыть приложение, 2 = нейронка (Google), 3 = VPN (Incy), 0 = не команда */
+    /** 1 = закрыть приложение, 2 = ChatGPT с камерой, 3 = VPN (Incy), 0 = не команда */
     private static int match(String c) {
         boolean open = c.contains("откр") || c.contains("запуст") || c.contains("включ");
         if (c.contains("закр") && (c.contains("прилож") || c.contains("себя") || c.contains("джарвис"))) {
             return 1;
         }
-        if (c.contains("нейро") || c.contains("объектив") || c.contains("google lens")
-                || c.equals("lens") || c.contains("гугл линз")) {
+        if (c.contains("нейро") || c.contains("chatgpt") || c.contains("чат гпт")
+                || c.contains("чатгпт") || c.contains("искусственный интеллект")) {
             return open ? 2 : 0;
         }
         if (open && (c.contains("ассистент") || c.contains("assistant")
@@ -722,7 +729,7 @@ public class MainActivity extends Activity {
                 say("Закрываю приложение. До связи.", this::finishAndRemoveTask);
                 break;
             case 2:
-                say("Выполняю. Приступаю к работе. Открываю Google Объектив.", this::openNeuralNow);
+                say("Выполняю. Открываю камеру. После снимка передам фотографию в ChatGPT.", this::openChatGPTCamera);
                 // Если движок озвучки зависнет, не оставляем команду без действия.
                 ui.postDelayed(() -> {
                     if (speaking && afterSpeech != null) {
@@ -742,35 +749,65 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Google Lens deep-link contract used by Google's Android integration.
-     * If the installed Google build does not expose it, open the Google app itself. */
-    private void openNeuralNow() {
-        final String googlePackage = "com.google.android.googlequicksearchbox";
-        String[] lensUris = {"googleapp://lens", "google://lens"};
-        for (String value : lensUris) {
-            try {
-                Intent lens = new Intent(Intent.ACTION_VIEW, Uri.parse(value));
-                lens.setPackage(googlePackage);
-                lens.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(lens);
-                setStatus("Открываю Google Объектив...");
-                return;
-            } catch (Exception ignored) {
-                // Try the next supported route.
-            }
-        }
-
+    /** Opens the phone camera, then shares the captured photo directly into ChatGPT. */
+    private void openChatGPTCamera() {
         try {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(googlePackage);
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                startActivity(launch);
-                setStatus("Google открыт. Нажмите значок Объектива.");
+            File pictures = getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES);
+            if (pictures == null) {
+                setStatus("Не удалось подготовить место для фотографии.");
                 return;
             }
-            setStatus("Не удалось найти Google. Проверьте, что приложение включено.");
+            if (!pictures.exists() && !pictures.mkdirs()) {
+                setStatus("Не удалось создать папку для фотографии.");
+                return;
+            }
+            File photo = File.createTempFile("jarvis_chatgpt_", ".jpg", pictures);
+            chatGptPhotoUri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", photo);
+
+            Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            camera.putExtra(MediaStore.EXTRA_OUTPUT, chatGptPhotoUri);
+            camera.setClipData(ClipData.newUri(getContentResolver(), "JARVIS photo", chatGptPhotoUri));
+            camera.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(camera, REQ_CHATGPT_PHOTO);
+            setStatus("Камера открыта. Сделайте снимок — я передам его в ChatGPT.");
+        } catch (ActivityNotFoundException e) {
+            setStatus("На телефоне не найдено приложение камеры.");
         } catch (Exception e) {
-            setStatus("Не удалось открыть Google. Проверьте, что приложение не отключено.");
+            setStatus("Не удалось открыть камеру: " + e.getMessage());
+        }
+    }
+
+    private void sharePhotoToChatGPT() {
+        if (chatGptPhotoUri == null) {
+            setStatus("Фотография не найдена. Повторите команду.");
+            return;
+        }
+        try {
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("image/jpeg");
+            share.putExtra(Intent.EXTRA_STREAM, chatGptPhotoUri);
+            share.setClipData(ClipData.newUri(getContentResolver(), "Фото для ChatGPT", chatGptPhotoUri));
+            share.setPackage(CHATGPT_PACKAGE);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(share);
+            setStatus("Фотография передана в ChatGPT. Нажмите «Отправить» в чате.");
+        } catch (ActivityNotFoundException e) {
+            setStatus("Приложение ChatGPT не установлено. Установите его и повторите команду.");
+        } catch (Exception e) {
+            setStatus("Не удалось передать фотографию в ChatGPT.");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CHATGPT_PHOTO) {
+            if (resultCode == RESULT_OK) {
+                sharePhotoToChatGPT();
+            } else {
+                setStatus("Съёмка отменена. Скажите «Джарвис, открой нейронку», чтобы повторить.");
+            }
         }
     }
 
