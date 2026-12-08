@@ -227,6 +227,17 @@ public class MainActivity extends Activity {
         bp.topMargin = dp(16);
         root.addView(modeBtn, bp);
 
+        Button accessibilityBtn = new Button(this);
+        accessibilityBtn.setAllCaps(false);
+        accessibilityBtn.setText("НАСТРОИТЬ УПРАВЛЕНИЕ ТЕЛЕФОНОМ");
+        accessibilityBtn.setTextColor(CYAN);
+        accessibilityBtn.setTextSize(12);
+        accessibilityBtn.setOnClickListener(v -> openAccessibilitySettings());
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        ap.topMargin = dp(8);
+        root.addView(accessibilityBtn, ap);
+
         setContentView(root);
     }
 
@@ -519,6 +530,12 @@ public class MainActivity extends Activity {
     /** 1 = закрыть приложение, 2 = нейронка (Google), 3 = VPN (Incy), 0 = не команда */
     private static int match(String c) {
         boolean open = c.contains("откр") || c.contains("запуст") || c.contains("включ");
+        if ((c.contains("закр") || c.contains("очист")) &&
+                (c.contains("все") || c.contains("вклад") || c.contains("прилож"))) {
+            return 4;
+        }
+        if (open && (c.contains("телеграм") || c.contains("телегу"))) return 5;
+        if (open && (c.contains("браузер") || c.contains("хром") || c.contains("гугл"))) return 6;
         if (c.contains("закр") && (c.contains("прилож") || c.contains("себя") || c.contains("джарвис"))) {
             return 1;
         }
@@ -566,9 +583,40 @@ public class MainActivity extends Activity {
             case 3:
                 say("Открываю ВПН.", this::openVpn);
                 break;
+            case 4:
+                say("Открываю меню последних приложений.", () -> {
+                    if (!VoiceDeskCoreService.execute("закрой все приложения")) {
+                        say("Для закрытия всех приложений включите управление телефоном в настройках специальных возможностей.", null);
+                    }
+                });
+                break;
+            case 5:
+                say("Открываю Telegram.", () -> launchPackage("org.telegram.messenger", "Telegram"));
+                break;
+            case 6:
+                say("Открываю браузер.", () -> launchPackage("com.android.chrome", "Chrome"));
+                break;
             default:
                 afterListen();
         }
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (Exception e) {
+            setStatus("Не удалось открыть настройки специальных возможностей.");
+        }
+    }
+
+    private void launchPackage(String packageName, String label) {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+        if (launch == null) {
+            say(label + " не найден на телефоне.", null);
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(launch);
     }
 
     /** Открывает браузер Google и страницу Google Объектив — там кнопка «сфотографировать». */
